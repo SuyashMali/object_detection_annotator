@@ -39,18 +39,18 @@ class AutoLabelWorker(QThread):
 
     def __init__(
         self,
-        models_dir: str,
-        model_key: str,
+        model_path: str,
         conf_threshold: float,
         target_class_id: int,
         image_paths: list[tuple[str, str]],  # (image name, absolute path)
+        class_map: dict[int, int] | None = None,  # model class -> project class
         parent=None,
     ):
         super().__init__(parent)
-        self.models_dir = models_dir
-        self.model_key = model_key
+        self.model_path = model_path
         self.conf_threshold = conf_threshold
         self.target_class_id = target_class_id
+        self.class_map = class_map
         self.image_paths = image_paths
         self._cancel = False
 
@@ -60,9 +60,9 @@ class AutoLabelWorker(QThread):
     # ------------------------------------------------------------------
     def run(self) -> None:
         try:
-            detector = Detector(self.models_dir, self.model_key)
+            detector = Detector(self.model_path)
         except FileNotFoundError as exc:
-            self.failed.emit(f"{exc}\nSee 'Add the model' in README.md, then try again.")
+            self.failed.emit(f"{exc}\nSee 'Add a model' in README.md, then try again.")
             return
         except Exception as exc:
             self.failed.emit(f"Could not load the model: {exc}")
@@ -102,10 +102,13 @@ class AutoLabelWorker(QThread):
         rows = detector.detect(frame_bgr, self.conf_threshold)
 
         out: list[Box] = []
-        for x1, y1, x2, y2, score, _cls in rows:
+        for x1, y1, x2, y2, score, cls in rows:
+            class_id = self.target_class_id
+            if self.class_map is not None:
+                class_id = self.class_map.get(int(cls), self.target_class_id)
             box = Box(
                 x1=float(x1), y1=float(y1), x2=float(x2), y2=float(y2),
-                class_id=self.target_class_id,
+                class_id=class_id,
                 score=float(score),
                 source=SOURCE_AUTO,
             ).clamped(orig_w, orig_h)

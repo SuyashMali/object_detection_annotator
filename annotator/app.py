@@ -9,7 +9,7 @@ import sys
 
 from PySide6.QtWidgets import QApplication
 
-from annotator.core.detector import MODEL_SPECS
+from annotator.core.detector import find_models
 from annotator.core.runtime import describe_runtime
 from annotator.ui.main_window import MainWindow
 
@@ -20,16 +20,14 @@ MODELS_DIR = os.path.join(ROOT, "models")
 def main() -> int:
     print(f"[annotator] {describe_runtime()}")
 
-    missing = [
-        spec["filename"]
-        for spec in MODEL_SPECS.values()
-        if not os.path.exists(os.path.join(MODELS_DIR, spec["filename"]))
-    ]
-    if missing:
+    models = find_models(MODELS_DIR)
+    if models:
+        print(f"[annotator] Models: {', '.join(models)}")
+    else:
         print(
-            f"[annotator] Warning: {', '.join(missing)} not found in {MODELS_DIR}.\n"
-            "[annotator] Manual annotation works; auto-labelling needs the weights.\n"
-            "[annotator] See 'Add the model' in README.md."
+            f"[annotator] Warning: no .onnx model in {MODELS_DIR}.\n"
+            "[annotator] Manual annotation works; auto-labelling needs a model.\n"
+            "[annotator] See 'Add a model' in README.md."
         )
 
     app = QApplication(sys.argv)

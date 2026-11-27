@@ -10,7 +10,7 @@ services and no network access at runtime.
 
 > **Model weights are not included in this repository.** The `models/` folder
 > is intentionally empty. Manual annotation works without them; auto-labelling
-> needs them. See [Add the model](#add-the-model).
+> needs them. See [Add a model](#add-a-model).
 
 ---
 
@@ -18,7 +18,7 @@ services and no network access at runtime.
 
 - [Requirements](#requirements)
 - [Install](#install) — [macOS](#macos) · [Windows](#windows) · [Linux](#linux)
-- [Add the model](#add-the-model)
+- [Add a model](#add-a-model)
 - [Running it](#running-it)
 - [Hardware acceleration](#hardware-acceleration)
 - [Workflow](#workflow)
@@ -36,7 +36,7 @@ services and no network access at runtime.
 | | |
 |---|---|
 | Python | 3.10 – 3.12 (3.11 recommended; PySide6 wheels lag on brand-new releases) |
-| Model | `yolo26s_ps_v2_b3.onnx`, supplied separately — see [Add the model](#add-the-model) |
+| Model | any YOLO detect model as `.onnx` — currently `yolov26_ps_v3.onnx`, supplied separately; see [Add a model](#add-a-model) |
 | Disk | ~700 MB for the virtual environment, 36 MB for the model |
 | GPU | optional; see [Hardware acceleration](#hardware-acceleration) |
 
@@ -62,8 +62,8 @@ source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
 
-# 4. Add the model (see "Add the model" below)
-cp /path/to/yolo26s_ps_v2_b3.onnx models/
+# 4. Add a model (see "Add a model" below)
+cp /path/to/yolov26_ps_v3.onnx models/
 
 # 5. Run
 python annotate.py
@@ -95,8 +95,8 @@ py -3.11 -m venv .venv
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 
-# 4. Add the model (see "Add the model" below)
-Copy-Item C:\path\to\yolo26s_ps_v2_b3.onnx models\
+# 4. Add a model (see "Add a model" below)
+Copy-Item C:\path\to\yolov26_ps_v3.onnx models\
 
 # 5. Run
 python annotate.py
@@ -113,7 +113,7 @@ Once installed, **double-click `Annotate.bat`** in Explorer. It uses `.venv`
 when present and pauses on error so you can read the message.
 
 Use `cmd.exe` instead of PowerShell? Activate with `.venv\Scripts\activate.bat`
-and copy the model with `copy C:\path\to\yolo26s_ps_v2_b3.onnx models\`.
+and copy the model with `copy C:\path\to\yolov26_ps_v3.onnx models\`.
 
 ### Linux
 
@@ -140,8 +140,8 @@ source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
 
-# 4. Add the model (see "Add the model" below)
-cp /path/to/yolo26s_ps_v2_b3.onnx models/
+# 4. Add a model (see "Add a model" below)
+cp /path/to/yolov26_ps_v3.onnx models/
 
 # 5. Run
 python annotate.py
@@ -161,55 +161,79 @@ You can also use the shell launcher, which finds `.venv` on its own:
 
 ---
 
-## Add the model
+## Add a model
 
-The weights are private and are **not distributed with this repository**. Get
-`yolo26s_ps_v2_b3.onnx` from the project maintainer, then place it in the
-`models/` folder at the repository root:
+The weights are private and are **not distributed with this repository**. Get a
+model from the project maintainer — currently `yolov26_ps_v3.onnx` (classes
+`pothole`, `damage`, `manhole`) — and copy it into the `models/` folder at the
+repository root. Any number of models can sit there side by side:
 
 ```
 object_detection_annotator/
 └── models/
-    └── yolo26s_ps_v2_b3.onnx      ← here, with exactly this file name
+    ├── yolov26_ps_v3.onnx         ← any file name ending in .onnx
+    └── yolo26s_ps_v2_b3.onnx
 ```
 
 | Platform | Command (from the repository root) |
 |---|---|
-| macOS / Linux | `cp /path/to/yolo26s_ps_v2_b3.onnx models/` |
-| Windows (PowerShell) | `Copy-Item C:\path\to\yolo26s_ps_v2_b3.onnx models\` |
-| Windows (cmd) | `copy C:\path\to\yolo26s_ps_v2_b3.onnx models\` |
+| macOS / Linux | `cp /path/to/yolov26_ps_v3.onnx models/` |
+| Windows (PowerShell) | `Copy-Item C:\path\to\yolov26_ps_v3.onnx models\` |
+| Windows (cmd) | `copy C:\path\to\yolov26_ps_v3.onnx models\` |
 
 Or simply drag the file into the `models` folder in Finder / Explorer / your
 file manager.
 
-**Check it landed correctly** — the file should be about 36 MB:
+**The Model dropdown lists every `.onnx` file in `models/`**, newest first, so
+the model you added most recently is selected by default. The folder is read
+again each time you open the dropdown, so a model copied in while the app is
+running shows up without a restart. Hover over an entry to see its classes.
+Only ONNX runs here — `.pt` and `.engine` files are ignored; see
+[Exporting your own model](#exporting-your-own-model).
+
+**Classes come from the model**, which records its class names when exported:
+
+- **Multi-class model** (e.g. ps_v3): every box keeps the model's class,
+  matched to the project's classes **by name**. A class the project does not
+  have yet is added to `classes.txt` / `data.yaml` when you click Auto-label,
+  and the status bar says which were added.
+- **Single-class model** (e.g. ps_v2): boxes go to the class selected in the
+  class panel, so a one-class detector can label whichever class you are
+  working on.
+
+**Check it landed correctly** — a model is tens of MB:
 
 ```bash
-ls -lh models/                                  # macOS / Linux
+ls -lh models/                  # macOS / Linux
 ```
 
 ```powershell
-Get-ChildItem models\yolo26s_ps_v2_b3.onnx      # Windows
+Get-ChildItem models            # Windows
 ```
 
-The file name must match exactly; the app looks the model up by name. If it is
-missing, the console prints a warning at start-up, manual annotation still
-works, and **Auto-label** reports which file it could not find.
+Files under 1 KB are skipped, and a damaged or half-copied `.onnx` is listed
+as "(unreadable)". With no model at all, manual annotation still works and
+**Auto-label** says that the folder is empty.
 
 **The weights never get committed.** `.gitignore` excludes `*.onnx`, `*.pt`,
-`*.pth`, `*.engine` and everything else inside `models/`, so the file you drop
-in stays local. To confirm before you push:
+`*.pth`, `*.engine` and everything else inside `models/`, so files you drop in
+stay local. To confirm before you push:
 
 ```bash
-git check-ignore -v models/yolo26s_ps_v2_b3.onnx   # prints the rule that ignores it
-git status                                         # the model must not be listed
+git check-ignore -v models/yolov26_ps_v3.onnx   # prints the rule that ignores it
+git status                                      # no model may be listed
 ```
 
-### Using a different model
+### Exporting your own model
 
-Register it in `MODEL_SPECS` in [`annotator/core/detector.py`](annotator/core/detector.py)
-— the key is the label shown in the toolbar dropdown, `filename` is the file
-name inside `models/`. The decoder accepts any YOLO ONNX export that:
+Export an Ultralytics YOLO detect model to ONNX (in the training environment):
+
+```bash
+yolo export model=best.pt format=onnx imgsz=640
+```
+
+Then copy the `.onnx` into `models/`. The decoder accepts any YOLO ONNX export
+that:
 
 - takes a **640×640** RGB input, scaled 0–1, letterboxed with grey padding;
 - outputs either the **plain detect head** `(batch, 4 + classes, anchors)` or
@@ -217,8 +241,10 @@ name inside `models/`. The decoder accepts any YOLO ONNX export that:
 - has a fixed or dynamic batch size (unused slots of a fixed batch are filled
   with black frames).
 
-There is no preprocessing step, so a model trained with CLAHE or another
-transform will produce poor boxes here.
+Ultralytics writes the class names into the file automatically. An export
+without them is still usable, but every box goes to the active class. There is
+no preprocessing step, so a model trained with CLAHE or another transform will
+produce poor boxes here.
 
 ---
 
@@ -452,20 +478,26 @@ class indices shift down, so labels stay aligned with `classes.txt` and
 
 ---
 
-## The model
+## The models
 
-`yolo26s_ps_v2_b3.onnx` — YOLO26s **runs_ps_v2**, one class (`pothole`),
-Ultralytics 8.4.152, trained 2026-10-14 on `ps_custom_data`. Export details the
-decoder depends on:
+Both are YOLO26s detectors from the survey-vehicle work, exported the way the
+vehicle runs them:
+
+| File | Classes | Run |
+|---|---|---|
+| `yolov26_ps_v3.onnx` | `pothole`, `damage`, `manhole` | **runs_ps_v3**, 100 epochs, finished 2026-11-02 — current |
+| `yolo26s_ps_v2_b3.onnx` | `pothole` | runs_ps_v2, Ultralytics 8.4.152, trained 2026-10-14 on `ps_custom_data` |
+
+Export details the decoder depends on:
 
 - static **batch of 3** (the survey vehicle runs front/left/right together), so
   the annotator pads the two unused slots with black frames and discards their
   output — 3× the compute per image, which the GPU absorbs. A batch-1 or
   dynamic-batch re-export would remove that waste;
-- **plain detect head**, output `(3, 5, 8400)` = `cx, cy, w, h, score` per
-  anchor, so NMS runs in `annotator/core/detector.py` (IoU 0.7, at most 100
+- **plain detect head**, output `(3, 4 + classes, 8400)` — `(3, 7, 8400)` for
+  ps_v3 — so NMS runs in `annotator/core/detector.py` (IoU 0.7, at most 100
   boxes per image);
-- **no CLAHE** — ps_v2 was trained on plain RGB.
+- **no CLAHE** — both were trained on plain RGB.
 
 The decoder mirrors the vehicle's, so a box here is the box the vehicle would
 produce for the same image. The baseline confidence threshold defaults to
@@ -477,8 +509,10 @@ produce for the same image. The baseline confidence threshold defaults to
 
 | Symptom | Cause and fix |
 |---|---|
-| "Model file … is missing" | The weights are not in `models/`, or the file name differs. Follow [Add the model](#add-the-model); the name must be exactly `yolo26s_ps_v2_b3.onnx`. |
-| "Could not load the model" | The file is damaged or not an ONNX model — re-copy it and check it is about 36 MB. |
+| "There is no .onnx model" / the dropdown says *No models in models/* | No usable model in `models/`. Follow [Add a model](#add-a-model). |
+| A model is listed as *(unreadable)* | The file is damaged, half-copied or not an ONNX model — copy it again. |
+| Every box gets the same class | The model has one class, or its export has no class names; such boxes go to the class selected in the class panel. |
+| "Could not load the model" | The file is damaged or not an ONNX model — copy it again; a model is tens of MB. |
 | `Could not load the Qt platform plugin "xcb"` (Linux) | Missing Qt system libraries; install the `libxcb-*` / `libxkbcommon-x11` packages listed under [Linux](#linux). |
 | `Annotate.command` opens in a text editor (macOS) | The executable bit was lost. `chmod +x Annotate.command`. |
 | Gatekeeper blocks `Annotate.command` | Right-click → **Open** → Open, once. |
@@ -504,7 +538,7 @@ produce for the same image. The baseline confidence threshold defaults to
     ├── __main__.py          # python -m annotator
     ├── core/
     │   ├── autolabel.py     # background inference worker (QThread)
-    │   ├── detector.py      # model registry, ONNX session, letterbox, NMS, decode
+    │   ├── detector.py      # model discovery, ONNX session, letterbox, NMS, decode
     │   ├── project.py       # dataset on disk: images, labels, classes, autosave
     │   ├── runtime.py       # execution-provider selection
     │   ├── shapes.py        # Box

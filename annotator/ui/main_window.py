@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QButtonGroup, QScrollArea, QDialog, QProgressDialog,
 )
 
-from annotator.core.detector import MODEL_SPECS, DEFAULT_MODEL_KEY
+from annotator.core.detector import find_models, model_class_names
 
 from annotator.core.autolabel import AutoLabelWorker, read_image_bgr
 from annotator.core.project import Project, ProjectError, IMAGE_EXTS
@@ -56,6 +56,18 @@ def _vsep() -> QFrame:
     return f
 
 
+class ModelCombo(QComboBox):
+    """Re-reads the models folder each time it opens, so new files show up."""
+
+    def __init__(self, refresh, parent=None):
+        super().__init__(parent)
+        self._refresh = refresh
+
+    def showPopup(self) -> None:
+        self._refresh()
+        super().showPopup()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, models_dir: str, parent=None):
         super().__init__(parent)
@@ -68,6 +80,7 @@ class MainWindow(QMainWindow):
         self._img_h = 0
         self._worker: AutoLabelWorker | None = None
         self._worker_overwrite = False
+        self._added_classes: list[str] = []
 
         self.setWindowTitle("Pothole Survey - Dataset Annotation")
         self.setStyleSheet(STYLESHEET)
@@ -215,14 +228,14 @@ class MainWindow(QMainWindow):
         model_lbl.setObjectName("ToolLabel")
         lay.addWidget(model_lbl)
 
-        self.model_combo = QComboBox()
-        for key in MODEL_SPECS:
-            self.model_combo.addItem(key)
-        idx = self.model_combo.findText(DEFAULT_MODEL_KEY)
-        self.model_combo.setCurrentIndex(max(0, idx))
+        self.model_combo = ModelCombo(self._refresh_models)
         self.model_combo.setFixedWidth(250)
-        self.model_combo.setToolTip("Model used to produce baseline annotations")
+        self.model_combo.setToolTip(
+            "Model used to produce baseline annotations.\n"
+            "Lists every .onnx file in the models folder, newest first."
+        )
         lay.addWidget(self.model_combo)
+        self._refresh_models()
 
         conf_lbl = QLabel("Conf")
         conf_lbl.setObjectName("ToolLabel")
@@ -240,8 +253,9 @@ class MainWindow(QMainWindow):
         self.btn_autolabel = QPushButton("Auto-label")
         self.btn_autolabel.setObjectName("Ghost")
         self.btn_autolabel.setToolTip(
-            "Run the model on images that have no annotations yet.\n"
-            "Baseline boxes are created in the active class.  (A for this image)"
+            "Run the model on images that have no annotations yet.  (A for this image)\n"
+            "Multi-class models keep their own classes; a single-class model\n"
+            "labels in the active class."
         )
         lay.addWidget(self.btn_autolabel)
 
@@ -887,6 +901,47 @@ class MainWindow(QMainWindow):
         if self.project and self._current_name:
             self._start_autolabel([self._current_name], overwrite=True)
 
+    def _refresh_models(self) -> None:
+        """List every model file in the models folder, keeping the selection."""
+        current = self.model_combo.currentData()
+        models = find_models(self.models_dir)
+        self.model_combo.blockSignals(True)
+        self.model_combo.clear()
+        for name in models:
+            path = os.path.join(self.models_dir, name)
+            try:
+                classes = model_class_names(path)
+                tip = f"{name}\nClasses: {', '.join(classes) or 'not recorded in the file'}"
+                label = os.path.splitext(name)[0] + (f"  ·  {len(classes)} classes" if len(classes) > 1 else "")
+            except Exception:  # half-copied or not a model; Auto-label reports the error
+                tip, label = f"{name}\nCould not be read as an ONNX model.", f"{name} (unreadable)"
+            self.model_combo.addItem(label, name)
+            self.model_combo.setItemData(self.model_combo.count() - 1, tip, Qt.ItemDataRole.ToolTipRole)
+        if not models:
+            self.model_combo.addItem("No models in models/", None)
+        idx = self.model_combo.findData(current) if current else -1
+        self.model_combo.setCurrentIndex(max(0, idx))
+        self.model_combo.blockSignals(False)
+
+    def _model_class_map(self, model_path: str) -> tuple[dict[int, int] | None, list[str]]:
+        """Map a multi-class model's classes onto the project's by name.
+
+        Classes the project lacks are added. A single-class model returns None
+        and labels in the active class. Returns (map, added class names).
+        """
+        try:
+            names = model_class_names(model_path)
+        except Exception:
+            return None, []  # the worker reports why the model will not load
+        if len(names) <= 1:
+            return None, []
+        added = [n for n in dict.fromkeys(names) if n not in self.project.classes]
+        for name in added:
+            self.project.add_class(name)
+        if added:
+            self._sync_classes(active=self.class_panel.active_class())
+        return {i: self.project.classes.index(n) for i, n in enumerate(names)}, added
+
     def _start_autolabel(self, names: list[str], overwrite: bool) -> None:
         if not self.project or not names:
             return
@@ -894,14 +949,27 @@ class MainWindow(QMainWindow):
             self._status("Auto-labelling already running.")
             return
 
+        self._refresh_models()
+        model = self.model_combo.currentData()
+        if not model:
+            QMessageBox.information(
+                self, "No model",
+                f"There is no .onnx model in\n{self.models_dir}\n\n"
+                "Copy one into that folder and try again. "
+                "See 'Add a model' in README.md.",
+            )
+            return
+        model_path = os.path.join(self.models_dir, model)
+        class_map, added = self._model_class_map(model_path)
+
         pairs = [(n, self.project.image_path(n)) for n in names]
         self._worker_overwrite = overwrite
         self._worker = AutoLabelWorker(
-            models_dir=self.models_dir,
-            model_key=self.model_combo.currentText(),
+            model_path=model_path,
             conf_threshold=float(self.conf_spin.value()),
             target_class_id=self.class_panel.active_class(),
             image_paths=pairs,
+            class_map=class_map,
             parent=self,
         )
         self._worker.progress.connect(self._on_autolabel_progress)
@@ -913,9 +981,8 @@ class MainWindow(QMainWindow):
         self.progress.setValue(0)
         self.progress.setVisible(True)
         self.btn_autolabel.setText("Cancel")
-        self._status(
-            f"Auto-labelling {len(pairs)} image(s) on {self.accel.label}..."
-        )
+        self._added_classes = added
+        self._status(f"Auto-labelling {len(pairs)} image(s) with {model} on {self.accel.label}...")
         self._worker.start()
 
     def _on_autolabel_progress(self, done: int, total: int, name: str) -> None:
@@ -961,10 +1028,13 @@ class MainWindow(QMainWindow):
         self.btn_autolabel.setText("Auto-label")
         self._worker = None
         self._refresh_stats()
-        self._status(
+        msg = (
             f"Auto-label complete: {found} baseline box(es) across {processed} "
             f"image(s) on {accel}. Refine them by editing, adding or deleting."
         )
+        if self._added_classes:
+            msg += f" Added class(es) from the model: {', '.join(self._added_classes)}."
+        self._status(msg)
 
     def _on_autolabel_failed(self, message: str) -> None:
         self.progress.setVisible(False)
