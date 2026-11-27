@@ -22,6 +22,7 @@ services and no network access at runtime.
 - [Running it](#running-it)
 - [Hardware acceleration](#hardware-acceleration)
 - [Workflow](#workflow)
+- [Survey sessions](#survey-sessions)
 - [Project layout on disk](#project-layout-on-disk)
 - [Keyboard](#keyboard)
 - [Classes](#classes)
@@ -280,8 +281,9 @@ Measured on an M-series Mac: **~19 ms/image on CoreML vs ~157 ms on CPU**.
 ## Workflow
 
 1. **New Project** — pick a folder; the YOLO layout is created inside it.
-   **Open Project** also accepts a plain folder of images: the folder becomes
-   the image directory and `labels/` is created beside it.
+   **Open Project** also accepts a plain folder of images (the folder becomes
+   the image directory and `labels/` is created beside it) and a
+   [survey session](#survey-sessions) recorded by the vehicle.
 2. **Add Images** — select one or many files; they are copied into the dataset
    and then run through the model to produce **baseline annotations** (dashed
    outlines = model-suggested).
@@ -303,6 +305,90 @@ happens on exactly three triggers:
 
 Only the last of those overwrites existing boxes, so curated work is never
 silently replaced.
+
+---
+
+## Survey sessions
+
+A session folder written by the survey vehicle can be opened directly — with
+**Open Project** or **New Project** — and is converted into a project in place.
+Sessions with only the front camera and sessions with left/right side views
+are both supported.
+
+```
+<session>/                          <session>/
+├── frames/  front_003354.jpg …     ├── images/   kept frames            ← frames/ renamed
+├── json/    frame_003354.json …    ├── labels/   YOLO labels            ← new
+├── depth/                     →    ├── removed/  frames/  json/         ← left-out files
+└── session.json, potholes.json …   ├── json/  depth/                    ← kept records, unchanged
+                                    └── classes.txt, data.yaml, session files …
+```
+
+The app recognises a session by its `frames/` folder plus either
+`session.json` or `pothole-survey/frame` JSON records, and shows a dialog
+before changing anything. The dialog previews the result live as you change
+the options.
+
+### Options
+
+| Option | Effect |
+|---|---|
+| **Keep only every *n*th frame** (default *n* = 10) | Drops consecutive near-duplicate frames. Counted over the session's frame indices, so front, left and right are thinned at the same moments. |
+| **Always keep frames with detections** (on by default) | Thinning then drops only frames without boxes, so every recorded box reaches the labels. Turn it off to thin detection frames too. |
+| **Remove the frames of** left / right / both | Drops the chosen side camera(s) and their boxes. Shown only when the session has side views. |
+
+The preview shows how many of the recorded boxes each choice keeps, e.g.
+"1662 of 1662 recorded boxes".
+
+Nothing is deleted. Left-out images go to `removed/frames/`. A JSON record goes
+to `removed/json/` only when *every* image of its frame was left out — removing
+just the side views keeps all records, because the front frames still need them.
+`removed/` mirrors the original layout, so moving files back restores the
+session. `depth/` is never touched; depth maps of removed frames stay where
+they are.
+
+### Labels
+
+- **`frames/` is renamed to `images/`**: the files are moved, not copied, so
+  images are never duplicated on disk. Anything else that reads `frames/` from
+  that session (for example the vehicle's review tools) will no longer find the
+  images.
+- **Boxes are exactly what the vehicle recorded.** Every entry in each record's
+  `potholes` list is imported, including optical-flow tracker predictions
+  (`detected: false`). The pixel `bbox_xyxy` is converted to normalised YOLO
+  `cls cx cy w h` against the frame's real size and clipped to the image.
+- **The class is the vehicle's final verdict** — the record's `class` field
+  (`pothole`, `damage`, `manhole`, …), falling back to `model_class` for older
+  records that lack it. Each class found is added to `classes.txt` /
+  `data.yaml`.
+- **Not every model detection has a box in the JSON.** The recorder writes a box
+  only once its tracker has *confirmed* a pothole (seen over several frames and
+  plausibly sized). Detections that never got that far are saved only as a
+  count, `inference.raw_detections`, so they cannot be imported. The dialog
+  shows both numbers. Run **Auto-label** on those frames to get model boxes for
+  them.
+- **Frames the model processed but found nothing on get a blank label file**,
+  marking them as background samples for training.
+- **Frames with no detection record stay unlabelled** (no label file). This
+  covers a session recorded without JSON, a tail of frames written after the
+  JSON stopped, or a truncated record. Nothing is known about what the model
+  saw on these frames, so marking them background could teach the model to
+  ignore real potholes. Use **Auto-label** on them if you want baseline boxes.
+- Both record versions are read: `v3` names each box's image directly, while
+  `v2` names only the camera and the image is looked up in the record.
+
+### Runs once
+
+The JSON import, like model auto-labelling, happens **only when the project is
+created**. Converting renames `frames/`, so reopening the folder later opens it
+as a normal project: nothing is re-imported, the model does not run, and your
+edits are left alone. The model runs on existing images only when you click
+**Auto-label** or press `A`.
+
+If a conversion is interrupted, opening the folder again finishes it. Files
+already moved to `removed/` are taken into account, so the frames are never
+thinned twice, even if you pick different options the second time. Label files
+that already exist are kept.
 
 ---
 
@@ -421,7 +507,8 @@ produce for the same image. The baseline confidence threshold defaults to
     │   ├── detector.py      # model registry, ONNX session, letterbox, NMS, decode
     │   ├── project.py       # dataset on disk: images, labels, classes, autosave
     │   ├── runtime.py       # execution-provider selection
-    │   └── shapes.py        # Box
+    │   ├── shapes.py        # Box
+    │   └── survey.py        # survey-vehicle session -> project conversion
     └── ui/
         ├── main_window.py   # toolbar, shortcuts, orchestration
         ├── canvas.py        # draw / drag / zoom / pan

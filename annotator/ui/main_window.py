@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QFrame, QSplitter, QFileDialog, QMessageBox, QComboBox, QDoubleSpinBox,
     QProgressBar, QApplication, QLineEdit, QAbstractSpinBox,
-    QButtonGroup, QScrollArea,
+    QButtonGroup, QScrollArea, QDialog, QProgressDialog,
 )
 
 from annotator.core.detector import MODEL_SPECS, DEFAULT_MODEL_KEY
@@ -27,6 +27,10 @@ from annotator.core.detector import MODEL_SPECS, DEFAULT_MODEL_KEY
 from annotator.core.autolabel import AutoLabelWorker, read_image_bgr
 from annotator.core.project import Project, ProjectError, IMAGE_EXTS
 from annotator.core.runtime import detect_accelerator
+from annotator.core.survey import (
+    REMOVED_DIR, convert_session, is_survey_session, plan_conversion, scan_session,
+)
+from annotator.ui.survey_dialog import SurveyConvertDialog
 from annotator.ui.canvas import AnnotationCanvas
 from annotator.ui.panels import ImageListPanel, ClassPanel, AnnotationListPanel
 from annotator.ui.theme import STYLESHEET, MUTED, LINE, MONO
@@ -445,15 +449,84 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        try:
-            Project.create(path)
-        except OSError as exc:
-            QMessageBox.critical(self, "Could not create project", str(exc))
-            return
+        # Creating first would add an empty images/ and hide the session's frames.
+        if not is_survey_session(path):
+            try:
+                Project.create(path)
+            except OSError as exc:
+                QMessageBox.critical(self, "Could not create project", str(exc))
+                return
         self._load_project(path, created=True)
+
+    def _convert_survey_session(self, path: str) -> tuple[bool, str | None]:
+        """Offer to turn a survey-vehicle session into a project.
+
+        Returns (carry on opening, status note).
+        """
+        try:
+            session = self._with_progress(
+                "Reading survey session...", lambda p: scan_session(path, p)
+            )
+        except OSError as exc:
+            QMessageBox.critical(self, "Could not read survey session", str(exc))
+            return False, None
+
+        dialog = SurveyConvertDialog(session, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False, None
+        plan = plan_conversion(session, dialog.options())
+
+        try:
+            result = self._with_progress(
+                "Converting survey session...", lambda p: convert_session(plan, p)
+            )
+        except OSError as exc:
+            QMessageBox.critical(
+                self, "Could not convert survey session",
+                f"{exc}\n\nNothing was deleted or overwritten; open the folder "
+                "again to finish the conversion.",
+            )
+            return False, None
+
+        note = (
+            f"Converted survey session: {result.images} image(s), "
+            f"{result.boxes} box(es) on {result.labelled_images} image(s), "
+            f"{result.background_images} background."
+        )
+        if result.moved_images:
+            note += f" Moved {result.moved_images} image(s) to {REMOVED_DIR}/."
+        if result.kept_existing:
+            note += f" Kept {result.kept_existing} existing label file(s)."
+        return True, note
+
+    def _with_progress(self, label: str, work):
+        """Run *work(progress)* behind a modal progress dialog."""
+        dlg = QProgressDialog(label, "", 0, 0, self)
+        dlg.setCancelButton(None)  # stopping half-way would only leave work to resume
+        dlg.setWindowTitle("Survey session")
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(300)
+        dlg.setAutoClose(False)
+
+        def progress(done: int, total: int) -> None:
+            dlg.setMaximum(max(total, 1))
+            dlg.setValue(done)
+            QApplication.processEvents()
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            return work(progress)
+        finally:
+            QApplication.restoreOverrideCursor()
+            dlg.close()
 
     def _load_project(self, path: str, created: bool) -> None:
         self._stop_worker()
+        note = None
+        if is_survey_session(path):
+            proceed, note = self._convert_survey_session(path)
+            if not proceed:
+                return
         try:
             project = Project.open(path)
         except (ProjectError, OSError) as exc:
@@ -478,7 +551,7 @@ class MainWindow(QMainWindow):
         if project.images:
             self.load_image(project.images[0])
             verb = "Created" if created else "Opened"
-            self._status(f"{verb} project with {len(project.images)} image(s).")
+            self._status(note or f"{verb} project with {len(project.images)} image(s).")
         else:
             self._status(
                 "Project ready. Add images to start annotating." if created
