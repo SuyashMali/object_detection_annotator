@@ -1,0 +1,23 @@
+# Model weights are private: never commit them. Drop them into models/ locally.
+*.pt
+*.pth
+*.onnx
+*.engine
+models/*
+!models/.gitkeep
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# Annotation projects / datasets live outside the repo
+datasets/
+*.zip

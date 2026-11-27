@@ -1,0 +1,4 @@
+# Keep shell launchers LF even on Windows checkouts; the .bat needs CRLF.
+*.sh text eol=lf
+*.command text eol=lf
+*.bat text eol=crlf
